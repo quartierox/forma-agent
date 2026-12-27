@@ -1,4 +1,4 @@
-const CACHE_NAME = "forma-agent-v2";
+const CACHE_NAME = "forma-agent-v3";
 const ASSETS = [
   "./",
   "./index.html",

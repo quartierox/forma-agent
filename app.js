@@ -157,7 +157,7 @@ function getSystemPrompt() {
 function applyTheme() {
   document.documentElement.setAttribute("data-theme", state.theme);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#141413" : "#f7f4ee");
+  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#090b0f" : "#f1f4f8");
   $("themeLabel").textContent = state.theme === "dark" ? "Tema Claro" : "Tema Escuro";
 }
 
@@ -357,16 +357,16 @@ function renderToolCard(tc) {
 }
 
 function renderWelcome() {
-  const anyReady = PROVIDERS.some((p) => isProviderReady(p.id));
+  const readyCount = PROVIDERS.filter((p) => isProviderReady(p.id)).length;
   chatContainer.innerHTML = `
     <div class="welcome">
       <div class="welcome-logo" aria-hidden="true">${MOUNTAIN_LOGO_SVG}</div>
       <h1>Seu chat e agente de IA pessoal</h1>
       <p>O melhor do Claude (Thinking & Artifacts), ChatGPT (velocidade & histórico) e Hermes (loop de agente com ferramentas) — rodando direto no celular e no PC com suas APIs gratuitas.</p>
       ${
-        !anyReady
+        readyCount === 0
           ? `<button class="api-callout" id="btnWelcomeSetup">${ICONS.key}<span>Configure sua primeira API gratuita (Gemini, Groq, OpenRouter...)</span></button>`
-          : ""
+          : `<div class="welcome-status-chip"><span class="status-dot ready"></span><span>${readyCount} ${readyCount === 1 ? "API gratuita pronta" : "APIs gratuitas prontas"}</span></div>`
       }
       <div class="suggestions-grid">
         <button class="suggestion-card" data-prompt="Crie um aplicativo interativo de timer Pomodoro elegante em um único HTML e abra no painel de Preview.">
@@ -385,6 +385,22 @@ function renderWelcome() {
           <strong class="suggestion-head">${ICONS.book}<span>Comparar modelos grátis</span></strong>
           <span>Saiba qual provedor usar em cada tipo de tarefa</span>
         </button>
+      </div>
+      <div class="welcome-mountain-ridge" aria-hidden="true">
+        <svg viewBox="0 0 800 130" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M0 130L140 52L245 96L365 18L490 88L610 38L735 92L800 64V130H0Z" fill="url(#ridgeGrad1)"/>
+          <path d="M0 130L95 78L215 112L335 46L445 104L575 62L695 108L800 84V130H0Z" fill="url(#ridgeGrad2)"/>
+          <defs>
+            <linearGradient id="ridgeGrad1" x1="400" y1="18" x2="400" y2="130" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="currentColor" stop-opacity="0"/>
+            </linearGradient>
+            <linearGradient id="ridgeGrad2" x1="400" y1="46" x2="400" y2="130" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="currentColor" stop-opacity="0.42"/>
+              <stop offset="100%" stop-color="currentColor" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+        </svg>
       </div>
     </div>`;
 }
@@ -442,7 +458,7 @@ function renderChat() {
       const bodyContent = visible
         ? renderMarkdown(visible)
         : m.streaming && !toolsHtml
-        ? `<span class="typing-dot"></span>`
+        ? `<span class="typing-wave"><span></span><span></span><span></span></span>`
         : "";
 
       const metaStr = [
