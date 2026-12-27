@@ -1,12 +1,12 @@
-const CACHE_NAME = "forma-agent-v4";
+const CACHE_NAME = "forma-agent-v5";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
+  "./styles.css?v=5",
   "./icons.js",
   "./providers.js",
   "./tools.js",
-  "./app.js",
+  "./app.js?v=5",
   "./manifest.json"
 ];
 
@@ -24,23 +24,21 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Network-first so updates always show immediately when online, offline falls back to cache
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== self.location.origin) {
     return;
   }
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networked = fetch(event.request)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networked;
-    })
+    fetch(event.request)
+      .then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
