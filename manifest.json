@@ -1,0 +1,18 @@
+{
+  "name": "Forma — BYOK AI Agent Chat",
+  "short_name": "Forma",
+  "description": "Interface pessoal de chat e agente de IA para celular e PC com suporte a todas as APIs gratuitas (BYOK).",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#141413",
+  "theme_color": "#141413",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%23141413'/%3E%3Cg transform='translate(28,28) scale(5.667)'%3E%3Cpath d='M2.5 19.5L9.4 6.2a1 1 0 0 1 1.78 0l2.72 5.23 1.78-3.03a1 1 0 0 1 1.73.01L21.5 19.5H2.5Z' fill='%23FFFFFF'/%3E%3C/g%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
