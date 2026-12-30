@@ -157,7 +157,7 @@ function getSystemPrompt() {
 function applyTheme() {
   document.documentElement.setAttribute("data-theme", state.theme);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#090b0f" : "#f1f4f8");
+  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#0f0f10" : "#ffffff");
   $("themeLabel").textContent = state.theme === "dark" ? "Tema Claro" : "Tema Escuro";
 }
 
@@ -186,6 +186,17 @@ function updateTopUI() {
   btnToggleArtifacts.classList.toggle("hidden", !hasArtifacts);
 }
 
+function getDateGroup(ts) {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 86400000;
+  const weekStart = todayStart - 6 * 86400000;
+  if (ts >= todayStart) return "Hoje";
+  if (ts >= yesterdayStart) return "Ontem";
+  if (ts >= weekStart) return "Últimos 7 dias";
+  return "Anteriores";
+}
+
 function renderSidebar() {
   const q = (searchChats.value || "").trim().toLowerCase();
   const list = state.chats
@@ -197,19 +208,34 @@ function renderSidebar() {
     return;
   }
 
-  chatList.innerHTML = list
-    .map(
-      (c) => `
-      <div class="chat-item ${c.id === state.activeChatId ? "active" : ""}" data-chat-id="${c.id}">
-        <span class="chat-item-title">${escapeHtml(c.title)}</span>
-        <div class="chat-item-actions">
-          <button class="icon-btn small" data-action="delete" data-id="${c.id}" title="Excluir conversa" aria-label="Excluir">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
-          </button>
-        </div>
-      </div>`
-    )
-    .join("");
+  const order = ["Hoje", "Ontem", "Últimos 7 dias", "Anteriores"];
+  const groups = new Map();
+  for (const c of list) {
+    const g = getDateGroup(c.updatedAt || c.createdAt || 0);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(c);
+  }
+
+  let html = "";
+  for (const label of order) {
+    const items = groups.get(label);
+    if (!items || items.length === 0) continue;
+    html += `<div class="chat-group-label">${label}</div>`;
+    html += items
+      .map(
+        (c) => `
+        <div class="chat-item ${c.id === state.activeChatId ? "active" : ""}" data-chat-id="${c.id}">
+          <span class="chat-item-title">${escapeHtml(c.title)}</span>
+          <div class="chat-item-actions">
+            <button class="icon-btn small" data-action="delete" data-id="${c.id}" title="Excluir conversa" aria-label="Excluir">
+              ${ICONS.trash}
+            </button>
+          </div>
+        </div>`
+      )
+      .join("");
+  }
+  chatList.innerHTML = html;
 }
 
 // Lightweight safe Markdown + Code Block renderer
@@ -324,8 +350,8 @@ function renderToolCard(tc) {
   let bodyHtml = "";
   if (tc.name === "task_planner" && tc.args?.steps) {
     bodyHtml = `
-      <div class="tool-detail">
-        <strong>${escapeHtml(tc.args.goal || "Plano")}</strong>
+      <div class="disclosure-body">
+        <strong style="font-family:var(--font-sans);color:var(--text-primary);">${escapeHtml(tc.args.goal || "Plano")}</strong>
         <ul class="plan-list">
           ${tc.args.steps.map((s) => `<li><span class="inline-ico">${ICONS.square}</span><span>${escapeHtml(s)}</span></li>`).join("")}
         </ul>
@@ -333,7 +359,7 @@ function renderToolCard(tc) {
   } else {
     const argsStr = JSON.stringify(tc.args || {}, null, 2);
     const resStr = tc.result !== undefined ? "\n\nResultado:\n" + JSON.stringify(tc.result, null, 2) : "";
-    bodyHtml = `<div class="tool-detail">Args:\n${escapeHtml(argsStr)}${escapeHtml(resStr)}</div>`;
+    bodyHtml = `<div class="disclosure-body">Args:\n${escapeHtml(argsStr)}${escapeHtml(resStr)}</div>`;
   }
 
   const approvalHtml =
@@ -345,12 +371,13 @@ function renderToolCard(tc) {
       </div>`
       : "";
 
+  const isOpen = tc.open || tc.status === "pending" || tc.status === "error" || tc.name === "task_planner";
   return `
-    <div class="tool-card ${tc.status}" data-tool-card="${tc.id}">
-      <div class="tool-head">
-        <span class="tool-name"><span class="inline-ico">${ICONS.wrench}</span> ${escapeHtml(tc.name)}</span>
+    <div class="disclosure ${tc.status} ${isOpen ? "open" : ""}" data-tool-card="${tc.id}">
+      <button class="disclosure-head" type="button" data-toggle-tool="${tc.id}">
+        <span class="disclosure-label mono"><span class="inline-ico">${ICONS.wrench}</span><span>${escapeHtml(tc.name)}</span></span>
         <span class="tool-status ${tc.status}">${escapeHtml(statusLabel)}</span>
-      </div>
+      </button>
       ${bodyHtml}
       ${approvalHtml}
     </div>`;
@@ -360,55 +387,133 @@ function renderWelcome() {
   const readyCount = PROVIDERS.filter((p) => isProviderReady(p.id)).length;
   chatContainer.innerHTML = `
     <div class="welcome">
-      <div class="welcome-logo" aria-hidden="true">${MOUNTAIN_LOGO_SVG}</div>
-      <h1>Seu chat e agente de IA pessoal</h1>
-      <p>O melhor do Claude (Thinking & Artifacts), ChatGPT (velocidade & histórico) e Hermes (loop de agente com ferramentas) — rodando direto no celular e no PC com suas APIs gratuitas.</p>
+      <div class="welcome-header">
+        <div class="welcome-logo" aria-hidden="true">${MOUNTAIN_LOGO_SVG}</div>
+        <h1>Como posso ajudar?</h1>
+      </div>
+      <p class="welcome-sub">Chat e agente de IA local (BYOK) para celular e PC. Suas chaves e conversas ficam apenas neste dispositivo.</p>
       ${
         readyCount === 0
-          ? `<button class="api-callout" id="btnWelcomeSetup">${ICONS.key}<span>Configure sua primeira API gratuita (Gemini, Groq, OpenRouter...)</span></button>`
-          : `<div class="welcome-status-chip"><span class="status-dot ready"></span><span>${readyCount} ${readyCount === 1 ? "API gratuita pronta" : "APIs gratuitas prontas"}</span></div>`
+          ? `<button class="api-callout" id="btnWelcomeSetup">${ICONS.key}<span>Configurar API gratuita</span></button>`
+          : `<div class="welcome-status-row"><span class="status-dot ready"></span><span>${readyCount} ${readyCount === 1 ? "provedor configurado" : "provedores configurados"}</span></div>`
       }
-      <div class="suggestions-grid">
-        <button class="suggestion-card" data-prompt="Crie um aplicativo interativo de timer Pomodoro elegante em um único HTML e abra no painel de Preview.">
-          <strong class="suggestion-head">${ICONS.sparkles}<span>Criar Artifact interativo</span></strong>
-          <span>HTML/CSS/JS com preview ao vivo no painel lateral</span>
+      <div class="prompt-list">
+        <button class="prompt-row" data-prompt="Crie um aplicativo interativo de timer Pomodoro simples em um único HTML e abra no painel de Preview.">
+          <div class="prompt-row-left">
+            <span class="prompt-row-icon inline-ico">${ICONS.code}</span>
+            <div>
+              <strong>Criar Artifact HTML interativo</strong>
+              <span>Gera código com preview ao vivo no painel lateral</span>
+            </div>
+          </div>
+          <span class="prompt-row-arrow inline-ico">${ICONS.arrowRight}</span>
         </button>
-        <button class="suggestion-card" data-prompt="Planeje em etapas um guia prático para aprender TypeScript em 7 dias e salve meu objetivo na memória.">
-          <strong class="suggestion-head">${ICONS.zap}<span>Modo Agente (Hermes)</span></strong>
-          <span>Cria plano com checklist e salva na memória local</span>
+        <button class="prompt-row" data-prompt="Planeje em etapas um guia prático para aprender TypeScript em 7 dias e salve meu objetivo na memória.">
+          <div class="prompt-row-left">
+            <span class="prompt-row-icon inline-ico">${ICONS.zap}</span>
+            <div>
+              <strong>Executar tarefa com plano (Agente)</strong>
+              <span>Divide em checklist e salva contexto na memória local</span>
+            </div>
+          </div>
+          <span class="prompt-row-arrow inline-ico">${ICONS.arrowRight}</span>
         </button>
-        <button class="suggestion-card" data-prompt="Calcule quanto rende R$ 500 por mês durante 24 meses a 0,9% ao mês com juros compostos e mostre o passo a passo.">
-          <strong class="suggestion-head">${ICONS.calculator}<span>Cálculo verificado</span></strong>
-          <span>O agente usa a ferramenta calculator para precisão</span>
+        <button class="prompt-row" data-prompt="Calcule quanto rende R$ 500 por mês durante 24 meses a 0,9% ao mês com juros compostos e mostre o passo a passo.">
+          <div class="prompt-row-left">
+            <span class="prompt-row-icon inline-ico">${ICONS.calculator}</span>
+            <div>
+              <strong>Fazer cálculo verificado</strong>
+              <span>Usa a ferramenta calculator para evitar erros matemáticos</span>
+            </div>
+          </div>
+          <span class="prompt-row-arrow inline-ico">${ICONS.arrowRight}</span>
         </button>
-        <button class="suggestion-card" data-prompt="Explique as diferenças entre Gemini 2.5 Flash, Llama 3.3 70B e DeepSeek R1 e quando usar cada API gratuita.">
-          <strong class="suggestion-head">${ICONS.book}<span>Comparar modelos grátis</span></strong>
-          <span>Saiba qual provedor usar em cada tipo de tarefa</span>
+        <button class="prompt-row" data-prompt="Compare Gemini 2.5 Flash, Llama 3.3 70B e DeepSeek R1 e recomende quando usar cada API gratuita.">
+          <div class="prompt-row-left">
+            <span class="prompt-row-icon inline-ico">${ICONS.book}</span>
+            <div>
+              <strong>Comparar modelos gratuitos</strong>
+              <span>Entenda qual provedor funciona melhor para cada tarefa</span>
+            </div>
+          </div>
+          <span class="prompt-row-arrow inline-ico">${ICONS.arrowRight}</span>
         </button>
-      </div>
-      <div class="welcome-mountain-ridge" aria-hidden="true">
-        <svg viewBox="0 0 800 130" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M0 130L140 52L245 96L365 18L490 88L610 38L735 92L800 64V130H0Z" fill="url(#ridgeGrad1)"/>
-          <path d="M0 130L95 78L215 112L335 46L445 104L575 62L695 108L800 84V130H0Z" fill="url(#ridgeGrad2)"/>
-          <defs>
-            <linearGradient id="ridgeGrad1" x1="400" y1="18" x2="400" y2="130" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="currentColor" stop-opacity="0.28"/>
-              <stop offset="100%" stop-color="currentColor" stop-opacity="0"/>
-            </linearGradient>
-            <linearGradient id="ridgeGrad2" x1="400" y1="46" x2="400" y2="130" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="currentColor" stop-opacity="0.42"/>
-              <stop offset="100%" stop-color="currentColor" stop-opacity="0"/>
-            </linearGradient>
-          </defs>
-        </svg>
       </div>
     </div>`;
+}
+
+function renderAssistantMessageInner(chat, m, idx) {
+  const { thinking, visible } = splitThinking(m.content, m.reasoning);
+  const thinkingHtml = thinking
+    ? `
+      <div class="disclosure ${m.thinkingOpen ? "open" : ""}" data-thinking="${m.id}">
+        <button class="disclosure-head" type="button" data-toggle-thinking="${m.id}">
+          <span class="disclosure-label"><span class="inline-ico">${ICONS.brain}</span><span>Raciocínio</span></span>
+          <span style="font-size:11.5px;color:var(--text-muted);">${m.thinkingOpen ? "Ocultar" : "Mostrar"}</span>
+        </button>
+        <div class="disclosure-body" style="font-family:var(--font-sans);font-size:13px;">${escapeHtml(thinking)}</div>
+      </div>`
+    : "";
+
+  const toolsHtml = (m.toolCalls || []).map((tc) => renderToolCard(tc)).join("");
+  const artifactsHtml = (m.artifactIds || [])
+    .map((aid) => {
+      const art = (chat.artifacts || []).find((a) => a.id === aid);
+      if (!art) return "";
+      return `
+        <button class="artifact-chip" data-open-artifact="${art.id}">
+          <div class="artifact-chip-meta">
+            <strong><span class="inline-ico">${ICONS.code}</span><span>${escapeHtml(art.title)}</span></strong>
+            <span>${escapeHtml(art.language.toUpperCase())} · Abrir no painel</span>
+          </div>
+          <span class="inline-ico">${ICONS.arrowRight}</span>
+        </button>`;
+    })
+    .join("");
+
+  const errorHtml = m.error ? `<div class="msg-error">Erro: ${escapeHtml(m.error)}</div>` : "";
+  const bodyContent = visible
+    ? renderMarkdown(visible)
+    : m.streaming && !toolsHtml
+    ? `<span class="streaming-label">Gerando resposta...</span>`
+    : "";
+
+  const metaStr = [
+    m.provider ? getProvider(m.provider).name.split(" ")[0] : "",
+    m.model || "",
+    m.elapsedMs ? `${(m.elapsedMs / 1000).toFixed(1)}s` : ""
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return `
+    <div class="msg-assistant-head">
+      <div class="assistant-avatar" aria-hidden="true">${MOUNTAIN_LOGO_SVG}</div>
+      <span>${escapeHtml(m.model ? m.model.split("/").pop() : "Forma")}</span>
+    </div>
+    ${thinkingHtml}
+    ${toolsHtml}
+    ${bodyContent ? `<div class="msg-body">${bodyContent}</div>` : ""}
+    ${artifactsHtml}
+    ${errorHtml}
+    ${
+      !m.streaming
+        ? `
+      <div class="msg-actions">
+        <button class="msg-action-btn" data-msg-action="copy" data-idx="${idx}">Copiar</button>
+        <button class="msg-action-btn" data-msg-action="regen" data-idx="${idx}">Regenerar</button>
+        <button class="msg-action-btn" data-msg-action="fork" data-idx="${idx}">Fork</button>
+        <span class="msg-meta">${escapeHtml(metaStr)}</span>
+      </div>`
+        : ""
+    }`;
 }
 
 function renderChat() {
   const chat = getActiveChat();
   if (!chat || chat.messages.length === 0) {
     renderWelcome();
+    updateScrollButton();
     return;
   }
 
@@ -425,82 +530,43 @@ function renderChat() {
             </div>
           </div>`;
       }
-
-      const { thinking, visible } = splitThinking(m.content, m.reasoning);
-      const thinkingHtml = thinking
-        ? `
-          <div class="thinking-box ${m.thinkingOpen ? "open" : ""}" data-thinking="${m.id}">
-            <button class="thinking-toggle" data-toggle-thinking="${m.id}">
-              <span class="suggestion-head">${ICONS.brain}<span>Pensamento do modelo</span></span>
-              <span>${m.thinkingOpen ? "Ocultar" : "Mostrar"}</span>
-            </button>
-            <div class="thinking-content">${escapeHtml(thinking)}</div>
-          </div>`
-        : "";
-
-      const toolsHtml = (m.toolCalls || []).map((tc) => renderToolCard(tc)).join("");
-      const artifactsHtml = (m.artifactIds || [])
-        .map((aid) => {
-          const art = (chat.artifacts || []).find((a) => a.id === aid);
-          if (!art) return "";
-          return `
-            <button class="artifact-chip" data-open-artifact="${art.id}">
-              <div class="artifact-chip-meta">
-                <strong class="suggestion-head">${ICONS.sparkles}<span>${escapeHtml(art.title)}</span></strong>
-                <span>${escapeHtml(art.language.toUpperCase())} · Abrir preview ao vivo</span>
-              </div>
-              <span class="suggestion-head"><span>Abrir</span>${ICONS.arrowRight}</span>
-            </button>`;
-        })
-        .join("");
-
-      const errorHtml = m.error ? `<div class="msg-error">Erro: ${escapeHtml(m.error)}</div>` : "";
-      const bodyContent = visible
-        ? renderMarkdown(visible)
-        : m.streaming && !toolsHtml
-        ? `<span class="typing-wave"><span></span><span></span><span></span></span>`
-        : "";
-
-      const metaStr = [
-        m.provider ? getProvider(m.provider).name.split(" ")[0] : "",
-        m.model || "",
-        m.elapsedMs ? `${(m.elapsedMs / 1000).toFixed(1)}s` : ""
-      ]
-        .filter(Boolean)
-        .join(" · ");
-
-      return `
-        <div class="msg assistant" data-msg-id="${m.id}">
-          <div class="msg-assistant-head">
-            <div class="assistant-avatar" aria-hidden="true">${MOUNTAIN_LOGO_SVG}</div>
-            <span>${escapeHtml(m.model ? m.model.split("/").pop() : "Forma")}</span>
-          </div>
-          ${thinkingHtml}
-          ${toolsHtml}
-          ${bodyContent ? `<div class="msg-body">${bodyContent}</div>` : ""}
-          ${artifactsHtml}
-          ${errorHtml}
-          ${
-            !m.streaming
-              ? `
-            <div class="msg-actions">
-              <button class="msg-action-btn" data-msg-action="copy" data-idx="${idx}">Copiar</button>
-              <button class="msg-action-btn" data-msg-action="regen" data-idx="${idx}">Regenerar</button>
-              <button class="msg-action-btn" data-msg-action="fork" data-idx="${idx}">Fork</button>
-              <span class="msg-meta">${escapeHtml(metaStr)}</span>
-            </div>`
-              : ""
-          }
-        </div>`;
+      return `<div class="msg assistant" data-msg-id="${m.id}">${renderAssistantMessageInner(chat, m, idx)}</div>`;
     })
     .join("");
+  updateScrollButton();
+}
+
+// Fast rAF-throttled partial update: patches only the active streaming message node
+let streamRafId = null;
+function scheduleStreamRender(chat, assistantMsg) {
+  if (streamRafId !== null) return;
+  streamRafId = requestAnimationFrame(() => {
+    streamRafId = null;
+    const node = chatContainer.querySelector(`[data-msg-id="${assistantMsg.id}"]`);
+    if (node) {
+      const idx = chat.messages.indexOf(assistantMsg);
+      node.innerHTML = renderAssistantMessageInner(chat, assistantMsg, idx);
+      scrollToBottom(false);
+    } else {
+      renderChat();
+      scrollToBottom(false);
+    }
+  });
+}
+
+function updateScrollButton() {
+  const btn = $("btnScrollBottom");
+  if (!btn) return;
+  const distance = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight;
+  btn.classList.toggle("hidden", distance < 180);
 }
 
 function scrollToBottom(force = false) {
   const distance = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight;
-  if (force || distance < 140) {
+  if (force || distance < 120) {
     chatScroll.scrollTop = chatScroll.scrollHeight;
   }
+  updateScrollButton();
 }
 
 function setGeneratingUI(active) {
@@ -779,8 +845,7 @@ async function runAssistantTurn(chat) {
             onDelta: ({ content, reasoning }) => {
               if (reasoning) assistantMsg.reasoning += reasoning;
               if (content) assistantMsg.content += content;
-              renderChat();
-              scrollToBottom();
+              scheduleStreamRender(chat, assistantMsg);
             }
           });
           // Keep clean content if fallback re-ran
@@ -1374,15 +1439,19 @@ function bindEvents() {
     }
   });
 
+  // Scroll-to-bottom listener (passive for smooth 60fps mobile scroll)
+  chatScroll.addEventListener("scroll", updateScrollButton, { passive: true });
+  $("btnScrollBottom").addEventListener("click", () => scrollToBottom(true));
+
   // Chat Delegated Clicks
   chatContainer.addEventListener("click", async (e) => {
     if (e.target.id === "btnWelcomeSetup") {
       openSettings("apis");
       return;
     }
-    const suggestion = e.target.closest(".suggestion-card");
-    if (suggestion) {
-      sendMessage(suggestion.dataset.prompt);
+    const promptRow = e.target.closest(".prompt-row");
+    if (promptRow) {
+      sendMessage(promptRow.dataset.prompt);
       return;
     }
     const approveBtn = e.target.closest("[data-tool-approve]");
@@ -1395,13 +1464,32 @@ function bindEvents() {
       resolveToolApproval(denyBtn.dataset.toolDeny, false);
       return;
     }
+    const toolToggle = e.target.closest("[data-toggle-tool]");
+    if (toolToggle) {
+      const id = toolToggle.dataset.toggleTool;
+      const chat = getActiveChat();
+      for (const m of chat?.messages || []) {
+        const tc = (m.toolCalls || []).find((t) => t.id === id);
+        if (tc) {
+          tc.open = !tc.open;
+          toolToggle.closest(".disclosure")?.classList.toggle("open", tc.open);
+          break;
+        }
+      }
+      return;
+    }
     const thinkToggle = e.target.closest("[data-toggle-thinking]");
     if (thinkToggle) {
       const chat = getActiveChat();
       const msg = chat?.messages.find((m) => m.id === thinkToggle.dataset.toggleThinking);
       if (msg) {
         msg.thinkingOpen = !msg.thinkingOpen;
-        renderChat();
+        const box = thinkToggle.closest(".disclosure");
+        if (box) {
+          box.classList.toggle("open", msg.thinkingOpen);
+          const lbl = thinkToggle.querySelector("span:last-child");
+          if (lbl) lbl.textContent = msg.thinkingOpen ? "Ocultar" : "Mostrar";
+        }
       }
       return;
     }

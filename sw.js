@@ -1,12 +1,12 @@
-const CACHE_NAME = "forma-agent-v5";
+const CACHE_NAME = "forma-agent-v6";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=5",
+  "./styles.css?v=6",
   "./icons.js",
   "./providers.js",
   "./tools.js",
-  "./app.js?v=5",
+  "./app.js?v=6",
   "./manifest.json"
 ];
 
