@@ -1,6 +1,7 @@
 import { PROVIDERS, PERSONAS, resolveBaseUrl } from "./providers.js";
 import { AGENT_TOOL_DEFINITIONS, SENSITIVE_TOOLS, executeAgentTool } from "./tools.js";
 import { ICONS, MOUNTAIN_LOGO_SVG } from "./icons.js";
+import { SKILL_CATEGORIES, BUILTIN_SKILLS, TOOL_CATALOG, CONNECTOR_PRESETS } from "./store.js";
 
 const STORAGE_KEY = "forma_agent_state_v1";
 
@@ -17,6 +18,10 @@ const DEFAULT_STATE = {
   customSystemPrompt: "",
   providerConfigs: {},
   memories: [],
+  installedSkills: ["project-planner"],
+  customSkills: [],
+  disabledTools: [],
+  connectors: [],
   chats: [],
   activeChatId: null
 };
@@ -27,6 +32,13 @@ let isGenerating = false;
 let activeArtifact = null;
 let artifactTab = "preview";
 let currentSettingsTab = "apis";
+let activeView = "chat"; // "chat" | "store"
+let storeTab = "skills"; // "skills" | "tools" | "connectors"
+let storeCategory = "all";
+let storeSearch = "";
+let showNewSkillForm = false;
+let showNewConnectorForm = false;
+let pendingAttachments = [];
 let toastTimer = null;
 
 // DOM refs
@@ -37,6 +49,11 @@ const chatList = $("chatList");
 const searchChats = $("searchChats");
 const chatScroll = $("chatScroll");
 const chatContainer = $("chatContainer");
+const storeView = $("storeView");
+const storeContainer = $("storeContainer");
+const composerWrap = $("composerWrap");
+const attachmentsBar = $("attachmentsBar");
+const fileAttachInput = $("fileAttachInput");
 const promptInput = $("promptInput");
 const btnSend = $("btnSend");
 const sendIcon = $("sendIcon");
@@ -44,9 +61,12 @@ const providerStatusDot = $("providerStatusDot");
 const activeModelLabel = $("activeModelLabel");
 const btnAgentToggle = $("btnAgentToggle");
 const btnHeaderAgent = $("btnHeaderAgent");
+const btnHeaderStore = $("btnHeaderStore");
+const btnNavStore = $("btnNavStore");
+const sidebarSkillCount = $("sidebarSkillCount");
+const composerSkillsLabel = $("composerSkillsLabel");
 const headerAgentLabel = $("headerAgentLabel");
 const btnAutoApprove = $("btnAutoApprove");
-const personaQuickLabel = $("personaQuickLabel");
 const artifactPanel = $("artifactPanel");
 const artifactTitle = $("artifactTitle");
 const artifactBody = $("artifactBody");
@@ -67,6 +87,10 @@ function loadState() {
       ...parsed,
       providerConfigs: parsed.providerConfigs || {},
       memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+      installedSkills: Array.isArray(parsed.installedSkills) ? parsed.installedSkills : ["project-planner"],
+      customSkills: Array.isArray(parsed.customSkills) ? parsed.customSkills : [],
+      disabledTools: Array.isArray(parsed.disabledTools) ? parsed.disabledTools : [],
+      connectors: Array.isArray(parsed.connectors) ? parsed.connectors : [],
       chats: Array.isArray(parsed.chats) ? parsed.chats : []
     };
   } catch {
@@ -144,9 +168,19 @@ function ensureActiveChat() {
   return chat;
 }
 
+function getAllSkills() {
+  return [...state.customSkills, ...BUILTIN_SKILLS];
+}
+
 function getSystemPrompt() {
   const persona = PERSONAS.find((p) => p.id === state.personaId) || PERSONAS[0];
   let base = state.customSystemPrompt?.trim() || persona.prompt;
+
+  const activeSkills = getAllSkills().filter((s) => state.installedSkills.includes(s.id));
+  if (activeSkills.length > 0) {
+    base += "\n\nSkills ativas instaladas pelo usuário:\n" + activeSkills.map((s) => `### ${s.name}\n${s.instructions}`).join("\n\n");
+  }
+
   if (state.memories.length > 0) {
     const memText = state.memories.map((m) => `- ${m.key}: ${m.value}`).join("\n");
     base += `\n\nMemórias persistentes do usuário:\n${memText}`;
@@ -178,8 +212,12 @@ function updateTopUI() {
   btnAutoApprove.classList.toggle("active", state.autoApprove);
   btnAutoApprove.innerHTML = `${state.autoApprove ? ICONS.zap : ICONS.shield}<span>${state.autoApprove ? "Auto" : "Manual"}</span>`;
 
-  const persona = PERSONAS.find((p) => p.id === state.personaId) || PERSONAS[0];
-  personaQuickLabel.textContent = persona.name.split(" ")[0];
+  const skillCount = state.installedSkills.length;
+  if (sidebarSkillCount) sidebarSkillCount.textContent = String(skillCount);
+  if (composerSkillsLabel) composerSkillsLabel.textContent = skillCount > 0 ? `Skills (${skillCount})` : "Skills";
+
+  btnNavStore?.classList.toggle("active", activeView === "store");
+  btnHeaderStore?.classList.toggle("agent-on", activeView === "store");
 
   const chat = getActiveChat();
   const hasArtifacts = Boolean(chat && chat.artifacts && chat.artifacts.length > 0);
@@ -816,7 +854,8 @@ async function runAssistantTurn(chat) {
   const startTime = performance.now();
 
   const apiMessages = buildApiMessages(chat);
-  const tools = state.agentMode ? AGENT_TOOL_DEFINITIONS : undefined;
+  const enabledTools = AGENT_TOOL_DEFINITIONS.filter((t) => !state.disabledTools.includes(t.function.name));
+  const tools = state.agentMode && enabledTools.length > 0 ? enabledTools : undefined;
   const maxSteps = state.agentMode ? Math.max(1, Number(state.maxSteps || 6)) : 1;
 
   try {
@@ -957,13 +996,277 @@ async function runAssistantTurn(chat) {
   }
 }
 
+function renderAttachments() {
+  if (!attachmentsBar) return;
+  if (pendingAttachments.length === 0) {
+    attachmentsBar.classList.add("hidden");
+    attachmentsBar.innerHTML = "";
+    return;
+  }
+  attachmentsBar.classList.remove("hidden");
+  attachmentsBar.innerHTML = pendingAttachments
+    .map(
+      (f, i) => `
+      <div class="attachment-chip" title="${escapeHtml(f.name)}">
+        <span>${escapeHtml(f.name)}</span>
+        <button type="button" data-remove-attachment="${i}" aria-label="Remover anexo">${ICONS.x}</button>
+      </div>`
+    )
+    .join("");
+}
+
+function setActiveView(view) {
+  activeView = view;
+  const isStore = view === "store";
+  chatScroll.classList.toggle("hidden", isStore);
+  composerWrap.classList.toggle("hidden", isStore);
+  storeView.classList.toggle("hidden", !isStore);
+  if (isStore) {
+    $("btnScrollBottom")?.classList.add("hidden");
+    renderStoreView();
+  } else {
+    updateScrollButton();
+  }
+  updateTopUI();
+  if (window.innerWidth <= 860) toggleSidebar(false);
+}
+
+function renderStoreView() {
+  const allSkills = getAllSkills();
+  const q = storeSearch.trim().toLowerCase();
+  const filteredSkills = allSkills.filter((s) => {
+    const installed = state.installedSkills.includes(s.id);
+    if (storeCategory === "installed" && !installed) return false;
+    if (storeCategory !== "all" && storeCategory !== "installed" && s.category !== storeCategory) return false;
+    if (q && !`${s.name} ${s.summary} ${s.instructions}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const enabledToolCount = TOOL_CATALOG.filter((t) => !state.disabledTools.includes(t.name)).length;
+
+  let contentHtml = "";
+
+  if (storeTab === "skills") {
+    const newSkillFormHtml = showNewSkillForm
+      ? `
+      <div class="store-form-card">
+        <div class="provider-card-head">
+          <strong style="font-size:14px;">Criar Skill personalizada</strong>
+          <button class="icon-btn small" type="button" id="btnCancelNewSkill" aria-label="Cancelar">${ICONS.x}</button>
+        </div>
+        <div class="row-inline" style="flex-wrap:wrap;">
+          <div class="field" style="flex:1;min-width:180px;">
+            <label>Nome</label>
+            <input id="inpSkillName" type="text" placeholder="Ex.: Especialista SQL" />
+          </div>
+          <div class="field" style="width:170px;">
+            <label>Categoria</label>
+            <select id="selSkillCat">
+              <option value="code">Código</option>
+              <option value="research">Pesquisa</option>
+              <option value="productivity">Produtividade</option>
+              <option value="writing">Escrita</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Descrição curta</label>
+          <input id="inpSkillSummary" type="text" placeholder="O que essa skill ajuda a fazer" />
+        </div>
+        <div class="field">
+          <label>Instruções para o agente</label>
+          <textarea id="txtSkillInstructions" rows="3" placeholder="Ex.: Sempre responda com queries otimizadas para PostgreSQL e explique índices..."></textarea>
+        </div>
+        <div class="row-inline" style="justify-content:flex-end;">
+          <button class="btn btn-primary" type="button" id="btnSaveNewSkill">Salvar e instalar</button>
+        </div>
+      </div>`
+      : "";
+
+    contentHtml = `
+      <div class="store-controls">
+        <input id="inpStoreSearch" class="store-search" type="search" value="${escapeHtml(storeSearch)}" placeholder="Buscar skills..." aria-label="Buscar skills" />
+        <button class="btn btn-primary" type="button" id="btnToggleNewSkill">+ Nova Skill</button>
+      </div>
+      <div class="store-filters">
+        ${SKILL_CATEGORIES.map((c) => `<button class="filter-pill ${storeCategory === c.id ? "active" : ""}" data-store-cat="${c.id}" type="button">${escapeHtml(c.label)}</button>`).join("")}
+      </div>
+      ${newSkillFormHtml}
+      <div class="store-grid">
+        ${
+          filteredSkills.length === 0
+            ? `<div class="chat-list-empty" style="grid-column:1/-1;">Nenhuma skill encontrada para este filtro.</div>`
+            : filteredSkills
+                .map((s) => {
+                  const installed = state.installedSkills.includes(s.id);
+                  const isCustom = state.customSkills.some((c) => c.id === s.id);
+                  return `
+                  <article class="store-card">
+                    <div class="store-card-head">
+                      <div>
+                        <h3 class="store-card-title">${escapeHtml(s.name)}</h3>
+                        <div class="store-card-meta">${escapeHtml(s.author || "Personalizada")} · ${escapeHtml(s.category)}</div>
+                      </div>
+                      <span class="badge">${installed ? "Ativa" : "Disponível"}</span>
+                    </div>
+                    <p class="store-card-desc">${escapeHtml(s.summary)}</p>
+                    <div class="store-card-foot">
+                      ${
+                        isCustom
+                          ? `<button class="btn btn-danger" type="button" data-delete-skill="${s.id}" style="padding:5px 9px;font-size:11.5px;">Excluir</button>`
+                          : `<span style="font-size:11.5px;color:var(--text-muted);">Prompt local</span>`
+                      }
+                      <button class="btn ${installed ? "btn-secondary" : "btn-primary"}" type="button" data-toggle-skill="${s.id}">
+                        ${installed ? "Desativar" : "Instalar"}
+                      </button>
+                    </div>
+                  </article>`;
+                })
+                .join("")
+        }
+      </div>`;
+  } else if (storeTab === "tools") {
+    contentHtml = `
+      <p class="provider-note">Controle quais ferramentas locais o agente pode chamar no modo <strong>Agente</strong>. Ferramentas marcadas como sensíveis pedem aprovação manual por padrão.</p>
+      <div class="store-grid">
+        ${TOOL_CATALOG.map((t) => {
+          const enabled = !state.disabledTools.includes(t.name);
+          return `
+            <article class="store-card">
+              <div class="store-card-head">
+                <div>
+                  <h3 class="store-card-title">${escapeHtml(t.label)}</h3>
+                  <div class="store-card-meta" style="font-family:var(--font-mono);">${escapeHtml(t.name)}</div>
+                </div>
+                <span class="badge">${t.sensitive ? "Sensível" : "Segura"}</span>
+              </div>
+              <p class="store-card-desc">${escapeHtml(t.summary)}</p>
+              <div class="store-card-foot">
+                <span style="font-size:11.5px;color:var(--text-muted);">${t.sensitive ? "Pede aprovação" : "Execução local"}</span>
+                <label class="switch-toggle">
+                  <input type="checkbox" data-toggle-tool-enable="${t.name}" ${enabled ? "checked" : ""} />
+                  <span>${enabled ? "Ativa" : "Inativa"}</span>
+                </label>
+              </div>
+            </article>`;
+        }).join("")}
+      </div>`;
+  } else if (storeTab === "connectors") {
+    const newConnForm = showNewConnectorForm
+      ? `
+      <div class="store-form-card">
+        <div class="provider-card-head">
+          <strong style="font-size:14px;">Nova conexão externa</strong>
+          <button class="icon-btn small" type="button" id="btnCancelNewConn" aria-label="Cancelar">${ICONS.x}</button>
+        </div>
+        <div class="row-inline" style="flex-wrap:wrap;">
+          <div class="field" style="flex:1;min-width:180px;">
+            <label>Nome</label>
+            <input id="inpConnName" type="text" placeholder="Ex.: Meu servidor MCP" />
+          </div>
+          <div class="field" style="width:170px;">
+            <label>Tipo</label>
+            <select id="selConnType">
+              <option value="MCP">MCP (HTTP)</option>
+              <option value="OpenAI-Compatible">OpenAI-Compatible</option>
+              <option value="Webhook">Webhook / REST</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>URL do Endpoint</label>
+          <input id="inpConnUrl" type="url" placeholder="https://..." />
+        </div>
+        <div class="field">
+          <label>Token Bearer opcional</label>
+          <input id="inpConnToken" type="password" placeholder="Opcional" autocomplete="off" />
+        </div>
+        <div class="row-inline" style="justify-content:flex-end;">
+          <button class="btn btn-primary" type="button" id="btnSaveNewConn">Adicionar conexão</button>
+        </div>
+      </div>`
+      : "";
+
+    const configuredApisCount = PROVIDERS.filter((p) => isProviderReady(p.id)).length;
+    contentHtml = `
+      <div class="store-controls">
+        <span style="font-size:13px;color:var(--text-secondary);"><strong>${configuredApisCount}/${PROVIDERS.length}</strong> APIs gratuitas conectadas</span>
+        <div class="row-inline">
+          <button class="btn btn-secondary" type="button" id="btnStoreOpenApis">Gerenciar APIs</button>
+          <button class="btn btn-primary" type="button" id="btnToggleNewConn">+ Conectar endpoint</button>
+        </div>
+      </div>
+      ${newConnForm}
+      ${
+        state.connectors.length > 0
+          ? `<div class="store-grid">
+              ${state.connectors
+                .map(
+                  (c) => `
+                  <article class="store-card">
+                    <div class="store-card-head">
+                      <div>
+                        <h3 class="store-card-title">${escapeHtml(c.name)}</h3>
+                        <div class="store-card-meta">${escapeHtml(c.type)}</div>
+                      </div>
+                      <span class="badge">${c.enabled !== false ? "Conectado" : "Pausado"}</span>
+                    </div>
+                    <p class="store-card-desc" style="font-family:var(--font-mono);font-size:12px;word-break:break-all;">${escapeHtml(c.url)}</p>
+                    <div class="store-card-foot">
+                      <button class="btn btn-danger" type="button" data-delete-conn="${c.id}" style="padding:5px 9px;font-size:11.5px;">Remover</button>
+                      <button class="btn btn-secondary" type="button" data-test-conn="${c.id}">Testar</button>
+                    </div>
+                  </article>`
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+      <div class="chat-group-label" style="padding:4px 0 0;">Modelos de conexão rápida</div>
+      <div class="store-grid">
+        ${CONNECTOR_PRESETS.map(
+          (p) => `
+          <article class="store-card">
+            <div class="store-card-head">
+              <div>
+                <h3 class="store-card-title">${escapeHtml(p.name)}</h3>
+                <div class="store-card-meta">${escapeHtml(p.type)}</div>
+              </div>
+              <span class="badge">Preset</span>
+            </div>
+            <p class="store-card-desc">${escapeHtml(p.description)}</p>
+            <div class="store-card-foot">
+              <span style="font-size:11.5px;color:var(--text-muted);font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.url)}</span>
+              <button class="btn btn-secondary" type="button" data-preset-conn="${p.id}">Adicionar</button>
+            </div>
+          </article>`
+        ).join("")}
+      </div>`;
+  }
+
+  storeContainer.innerHTML = `
+    <div class="store-top">
+      <div>
+        <h1>Loja & Skills</h1>
+        <p>Adicione skills, controle ferramentas locais e conecte servidores MCP ou webhooks.</p>
+      </div>
+      <button class="btn btn-secondary" type="button" id="btnBackToChat">Voltar ao chat</button>
+    </div>
+    <div class="store-tabs" role="tablist">
+      <button class="store-tab ${storeTab === "skills" ? "active" : ""}" data-store-tab="skills" type="button">Skills (${state.installedSkills.length})</button>
+      <button class="store-tab ${storeTab === "tools" ? "active" : ""}" data-store-tab="tools" type="button">Ferramentas (${enabledToolCount}/${TOOL_CATALOG.length})</button>
+      <button class="store-tab ${storeTab === "connectors" ? "active" : ""}" data-store-tab="connectors" type="button">Conexões (${state.connectors.length})</button>
+    </div>
+    ${contentHtml}`;
+}
+
 async function sendMessage(textOverride) {
   if (isGenerating) {
     abortController?.abort();
     return;
   }
-  const text = (textOverride ?? promptInput.value).trim();
-  if (!text) return;
+  const rawText = (textOverride ?? promptInput.value).trim();
+  if (!rawText && pendingAttachments.length === 0) return;
 
   if (!isProviderReady(state.activeProvider)) {
     openSettings("apis");
@@ -971,9 +1274,22 @@ async function sendMessage(textOverride) {
     return;
   }
 
+  if (activeView !== "chat") setActiveView("chat");
+
+  let text = rawText;
+  if (pendingAttachments.length > 0 && !textOverride) {
+    const filesBlock = pendingAttachments
+      .map((f) => `\n\n--- Arquivo: ${f.name} ---\n\`\`\`\n${f.content}\n\`\`\``)
+      .join("");
+    text = (rawText || "Analise os arquivos anexados:") + filesBlock;
+    pendingAttachments = [];
+    renderAttachments();
+  }
+
   const chat = ensureActiveChat();
   if (chat.messages.length === 0) {
-    chat.title = text.slice(0, 46) + (text.length > 46 ? "..." : "");
+    const titleSrc = rawText || "Arquivos anexados";
+    chat.title = titleSrc.slice(0, 46) + (titleSrc.length > 46 ? "..." : "");
   }
 
   chat.messages.push({
@@ -1232,8 +1548,7 @@ function bindEvents() {
     saveState();
     renderSidebar();
     renderChat();
-    updateTopUI();
-    if (window.innerWidth <= 860) toggleSidebar(false);
+    setActiveView("chat");
     promptInput.focus();
   });
 
@@ -1258,8 +1573,7 @@ function bindEvents() {
       saveState();
       renderSidebar();
       renderChat();
-      updateTopUI();
-      if (window.innerWidth <= 860) toggleSidebar(false);
+      setActiveView("chat");
     }
   });
 
@@ -1427,7 +1741,188 @@ function bindEvents() {
     showToast(state.autoApprove ? "Ferramentas serão aprovadas automaticamente" : "Aprovação manual ativada");
   });
 
-  $("btnPersonaQuick").addEventListener("click", () => openSettings("model"));
+  // Store & Skills navigation
+  const toggleStore = () => setActiveView(activeView === "store" ? "chat" : "store");
+  btnNavStore?.addEventListener("click", toggleStore);
+  btnHeaderStore?.addEventListener("click", toggleStore);
+  $("btnComposerStore")?.addEventListener("click", () => {
+    storeTab = "skills";
+    setActiveView("store");
+  });
+
+  // File attachments
+  fileAttachInput?.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    for (const file of files) {
+      if (file.size > 400_000) {
+        showToast(`${file.name} excede 400 KB.`);
+        continue;
+      }
+      const content = await file.text();
+      pendingAttachments.push({ name: file.name, content: content.slice(0, 40_000) });
+    }
+    fileAttachInput.value = "";
+    renderAttachments();
+  });
+  attachmentsBar?.addEventListener("click", (e) => {
+    const rem = e.target.closest("[data-remove-attachment]");
+    if (!rem) return;
+    pendingAttachments.splice(Number(rem.dataset.removeAttachment), 1);
+    renderAttachments();
+  });
+
+  // Store delegated events
+  storeContainer?.addEventListener("input", (e) => {
+    if (e.target.id === "inpStoreSearch") {
+      storeSearch = e.target.value;
+      const pos = e.target.selectionStart;
+      renderStoreView();
+      const next = $("inpStoreSearch");
+      if (next) {
+        next.focus();
+        next.setSelectionRange(pos, pos);
+      }
+    }
+  });
+
+  storeContainer?.addEventListener("change", (e) => {
+    const toolToggle = e.target.closest("[data-toggle-tool-enable]");
+    if (toolToggle) {
+      const name = toolToggle.dataset.toggleToolEnable;
+      if (toolToggle.checked) {
+        state.disabledTools = state.disabledTools.filter((t) => t !== name);
+      } else if (!state.disabledTools.includes(name)) {
+        state.disabledTools.push(name);
+      }
+      saveState();
+      renderStoreView();
+      showToast(`Ferramenta ${name} ${toolToggle.checked ? "ativada" : "desativada"}.`);
+    }
+  });
+
+  storeContainer?.addEventListener("click", async (e) => {
+    if (e.target.id === "btnBackToChat") return setActiveView("chat");
+    if (e.target.id === "btnStoreOpenApis") return openSettings("apis");
+
+    const tab = e.target.closest("[data-store-tab]");
+    if (tab) {
+      storeTab = tab.dataset.storeTab;
+      renderStoreView();
+      return;
+    }
+    const cat = e.target.closest("[data-store-cat]");
+    if (cat) {
+      storeCategory = cat.dataset.storeCat;
+      renderStoreView();
+      return;
+    }
+    const toggleSkill = e.target.closest("[data-toggle-skill]");
+    if (toggleSkill) {
+      const sid = toggleSkill.dataset.toggleSkill;
+      if (state.installedSkills.includes(sid)) {
+        state.installedSkills = state.installedSkills.filter((id) => id !== sid);
+        showToast("Skill desativada.");
+      } else {
+        state.installedSkills.push(sid);
+        showToast("Skill instalada e ativa!");
+      }
+      saveState();
+      updateTopUI();
+      renderStoreView();
+      return;
+    }
+    const delSkill = e.target.closest("[data-delete-skill]");
+    if (delSkill) {
+      const sid = delSkill.dataset.deleteSkill;
+      state.customSkills = state.customSkills.filter((s) => s.id !== sid);
+      state.installedSkills = state.installedSkills.filter((id) => id !== sid);
+      saveState();
+      updateTopUI();
+      renderStoreView();
+      showToast("Skill excluída.");
+      return;
+    }
+    if (e.target.id === "btnToggleNewSkill") {
+      showNewSkillForm = !showNewSkillForm;
+      renderStoreView();
+      return;
+    }
+    if (e.target.id === "btnCancelNewSkill") {
+      showNewSkillForm = false;
+      renderStoreView();
+      return;
+    }
+    if (e.target.id === "btnSaveNewSkill") {
+      const name = $("inpSkillName").value.trim();
+      const category = $("selSkillCat").value;
+      const summary = $("inpSkillSummary").value.trim() || "Skill personalizada do usuário.";
+      const instructions = $("txtSkillInstructions").value.trim();
+      if (!name || !instructions) return showToast("Informe nome e instruções.");
+      const id = uid("skill");
+      state.customSkills.unshift({ id, name, category, author: "Você", summary, instructions });
+      state.installedSkills.push(id);
+      showNewSkillForm = false;
+      saveState();
+      updateTopUI();
+      renderStoreView();
+      showToast("Skill criada e instalada!");
+      return;
+    }
+    if (e.target.id === "btnToggleNewConn") {
+      showNewConnectorForm = !showNewConnectorForm;
+      renderStoreView();
+      return;
+    }
+    if (e.target.id === "btnCancelNewConn") {
+      showNewConnectorForm = false;
+      renderStoreView();
+      return;
+    }
+    if (e.target.id === "btnSaveNewConn") {
+      const name = $("inpConnName").value.trim();
+      const type = $("selConnType").value;
+      const url = $("inpConnUrl").value.trim();
+      const token = $("inpConnToken").value.trim();
+      if (!name || !url) return showToast("Informe nome e URL.");
+      state.connectors.push({ id: uid("conn"), name, type, url, token, enabled: true });
+      showNewConnectorForm = false;
+      saveState();
+      renderStoreView();
+      showToast("Conexão adicionada!");
+      return;
+    }
+    const presetBtn = e.target.closest("[data-preset-conn]");
+    if (presetBtn) {
+      const preset = CONNECTOR_PRESETS.find((p) => p.id === presetBtn.dataset.presetConn);
+      if (preset) {
+        state.connectors.push({ id: uid("conn"), name: preset.name, type: preset.type, url: preset.url, token: "", enabled: true });
+        saveState();
+        renderStoreView();
+        showToast(`${preset.name} adicionado!`);
+      }
+      return;
+    }
+    const delConn = e.target.closest("[data-delete-conn]");
+    if (delConn) {
+      state.connectors = state.connectors.filter((c) => c.id !== delConn.dataset.deleteConn);
+      saveState();
+      renderStoreView();
+      return;
+    }
+    const testConn = e.target.closest("[data-test-conn]");
+    if (testConn) {
+      const conn = state.connectors.find((c) => c.id === testConn.dataset.testConn);
+      if (!conn) return;
+      showToast(`Testando ${conn.name}...`);
+      try {
+        const headers = conn.token ? { Authorization: `Bearer ${conn.token}` } : {};
+        const res = await fetch(conn.url, { method: "GET", headers });
+        showToast(`${conn.name}: HTTP ${res.status}`);
+      } catch {
+        showToast(`Sem resposta de ${conn.name} (verifique CORS ou se está online).`);
+      }
+    }
+  });
 
   // Composer
   btnSend.addEventListener("click", () => sendMessage());

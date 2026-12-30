@@ -1,12 +1,13 @@
-const CACHE_NAME = "forma-agent-v6";
+const CACHE_NAME = "forma-agent-v7";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=6",
+  "./styles.css?v=7",
   "./icons.js",
+  "./store.js",
   "./providers.js",
   "./tools.js",
-  "./app.js?v=6",
+  "./app.js?v=7",
   "./manifest.json"
 ];
 
@@ -24,7 +25,6 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Network-first so updates always show immediately when online, offline falls back to cache
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== self.location.origin) {
